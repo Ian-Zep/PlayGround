@@ -158,20 +158,18 @@ for(const [x,y,z,s] of [[-9,8,-20,1.2],[1,9,-24,1.5],[10,7,-19,1.1]]){
 
 const state={score:0,streak:0,mode:'waiting',throwTimer:1.6,elapsed:0,jumpV:0,groundY:0,ballV:new THREE.Vector3(),land:new THREE.Vector3(0,0,3),heldTime:0,throws:0,catchFlash:0,missFlash:0};
 dog.position.set(0,0,3.2);
-const keys=new Set();
+const drag={active:false,id:null,startX:0,startY:0,dx:0,dy:0,length:0};
+const gameShell=document.querySelector('.game-shell');
+function stopDrag(e){if(!drag.active||e.pointerId!==drag.id)return;drag.active=false;drag.id=null;drag.dx=drag.dy=drag.length=0;document.body.classList.remove('dragging');}
+gameShell.addEventListener('pointerdown',e=>{if(e.target.closest('button,a')||e.clientY<innerHeight*.46)return;e.preventDefault();drag.active=true;drag.id=e.pointerId;drag.startX=e.clientX;drag.startY=e.clientY;drag.dx=drag.dy=drag.length=0;gameShell.setPointerCapture(e.pointerId);document.body.classList.add('dragging');});
+gameShell.addEventListener('pointermove',e=>{if(!drag.active||e.pointerId!==drag.id)return;e.preventDefault();drag.dx=e.clientX-drag.startX;drag.dy=e.clientY-drag.startY;drag.length=Math.hypot(drag.dx,drag.dy);});
+gameShell.addEventListener('pointerup',stopDrag);gameShell.addEventListener('pointercancel',stopDrag);gameShell.addEventListener('lostpointercapture',stopDrag);
+window.addEventListener('blur',()=>{drag.active=false;drag.dx=drag.dy=drag.length=0;document.body.classList.remove('dragging');});
 let soundEnabled=true, audioCtx=null;
 function tone(freq,duration=.11,type='sine',volume=.045){if(!soundEnabled)return;try{audioCtx ||= new (window.AudioContext||window.webkitAudioContext)();const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(volume,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+duration);o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+duration);}catch{}}
-function setKey(code,on){if(on)keys.add(code);else keys.delete(code);}
-window.addEventListener('keydown',e=>{if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();setKey(e.code,true);});
-window.addEventListener('keyup',e=>setKey(e.code,false));
-window.addEventListener('blur',()=>keys.clear());
-for(const b of document.querySelectorAll('.dpad button')){
-  const key=b.dataset.key; const down=e=>{e.preventDefault();setKey(key,true);b.setPointerCapture?.(e.pointerId);}; const up=e=>{e.preventDefault();setKey(key,false);};
-  b.addEventListener('pointerdown',down); b.addEventListener('pointerup',up); b.addEventListener('pointercancel',up); b.addEventListener('lostpointercapture',up);
-}
-const jumpButton=document.querySelector('#jumpButton');
-const jumpDown=e=>{e.preventDefault();setKey('Space',true);}; const jumpUp=e=>{e.preventDefault();setKey('Space',false);};
-jumpButton.addEventListener('pointerdown',jumpDown);jumpButton.addEventListener('pointerup',jumpUp);jumpButton.addEventListener('pointercancel',jumpUp);
+
+
+// Jumping is fully automatic; touch input is used only for steering.
 document.querySelector('#soundButton').addEventListener('click',e=>{soundEnabled=!soundEnabled;e.currentTarget.innerHTML=soundEnabled?'♫ <span>SOUND ON</span>':'♫ <span>SOUND OFF</span>';if(soundEnabled)tone(660,.1);});
 
 const mouthLocal=new THREE.Vector3(0,1.19,-1.38), mouthWorld=new THREE.Vector3();
@@ -232,15 +230,31 @@ function animateDog(dt,t,moving){
 }
 
 function frame(){requestAnimationFrame(frame);const dt=Math.min(clock.getDelta(),.035),t=clock.elapsedTime;
-  const forward=(keys.has('KeyW')||keys.has('ArrowUp')?1:0)-(keys.has('KeyS')||keys.has('ArrowDown')?1:0);
-  const side=(keys.has('KeyD')||keys.has('ArrowRight')?1:0)-(keys.has('KeyA')||keys.has('ArrowLeft')?1:0);
-  const moving=forward!==0||side!==0;
-  let dx=side,dz=-forward; const len=Math.hypot(dx,dz)||1;dx/=len;dz/=len;
-  const walkSpeed=4.25;
-  if(moving){dog.position.x=clamp(dog.position.x+dx*walkSpeed*dt,-7,7);dog.position.z=clamp(dog.position.z+dz*walkSpeed*dt,-1,8.2);const yaw=Math.atan2(-dx,-dz);dog.rotation.y=THREE.MathUtils.dampAngle(dog.rotation.y,yaw,10,dt);}
-  const jumpPressed=keys.has('Space');
-  if(jumpPressed&&!state.wasJump&&dog.position.y<=.015){state.jumpV=6.4;tone(300,.09,'triangle',.025);}
-  state.wasJump=jumpPressed;
+  // Drag direction is screen-relative. Screen distance sets speed, while release stops the dog.
+  let dx=0,dz=0;
+  if(drag.active&&drag.length>5){
+    dx=drag.dx/drag.length;
+    dz=drag.dy/drag.length;
+  }
+  const moving=drag.active&&drag.length>5;
+  const dragSpeed=clamp((drag.length-5)/55,0,1);
+  const walkSpeed=mix(1.8,5.2,dragSpeed);
+  if(moving){
+    dog.position.x=clamp(dog.position.x+dx*walkSpeed*dt,-7,7);
+    dog.position.z=clamp(dog.position.z+dz*walkSpeed*dt,-1,8.2);
+    const yaw=Math.atan2(dx,dz);
+    dog.rotation.y=THREE.MathUtils.dampAngle(dog.rotation.y,yaw,10,dt);
+  }
+
+  // Jump automatically when the ball enters reachable arc proximity.
+  if(state.mode==='flying'&&dog.position.y<=.015){
+    const planar=tennisBall.position.clone();planar.y=0;
+    const dogGround=dog.position.clone();dogGround.y=0;
+    const ballClose=planar.distanceTo(dogGround)<1.65;
+    const catchHeight=tennisBall.position.y>.58&&tennisBall.position.y<2.25;
+    if(ballClose&&catchHeight&&!state.autoJump){state.autoJump=true;state.jumpV=6.4;tone(300,.09,'triangle',.025);}
+  }
+  if(state.mode!=='flying'&&dog.position.y<=.015)state.autoJump=false;
   state.jumpV-=15*dt;dog.position.y=Math.max(0,dog.position.y+state.jumpV*dt);if(dog.position.y===0&&state.jumpV<0)state.jumpV=0;
   animateDog(dt,t,moving);
   // Ball flight uses gravity and actual velocity; only the muzzle can score a catch.
